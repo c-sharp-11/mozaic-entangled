@@ -1,5 +1,9 @@
 // 3E, 2024-2026
 
+// Changelog 2020-11-18
+// fixed KNOB_SEED_EDIT on PAGE_SEED_EDIT had wrong value
+
+
 @OnLoad
     KNOB_SEED_1         = 0                                          // PAGE_PERFORMANCE knobs
     KNOB_MOTION_1       = 1
@@ -3135,6 +3139,7 @@
         ShowLayout 1
     endif
 
+    knob = -1                  // no current knob
     Call @UpdateKnobValues
     Call @UpdateKnobLabels
     Call @UpdateTitle
