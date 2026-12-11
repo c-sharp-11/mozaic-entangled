@@ -4,6 +4,7 @@
 #!/usr/bin/env python3
 
 import argparse
+import subprocess
 import re
 from pathlib import Path
 
@@ -105,7 +106,7 @@ def minify_line(line):
 
 
 def minify_source(source):
-    output = []
+    output = ["//Preprocessed code, do not edit. Source code: https://github.com/c-sharp-11/mozaic-entangled"]
 
     for line_number, line in enumerate(source.splitlines(), start=1):
         try:
@@ -148,6 +149,7 @@ def main():
         "--no-guard", action="store_true", help="Do not append @SourceEndGuard"
     )
 
+    parser.add_argument("--clipboard", action="store_true", help="Copy output to macOS clipboard")
     args = parser.parse_args()
 
     source = args.input.read_text(encoding="utf-8")
@@ -188,6 +190,13 @@ def main():
         print(f"End guard: @{GUARD_NAME} appended")
     elif not args.no_guard:
         print(f"End guard: @{GUARD_NAME} already present")
+
+    if args.clipboard:
+        try:
+            subprocess.run(["pbcopy"], input=args.output.read_bytes(), check=True)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            parser.exit(1, f"Output saved, but clipboard copy failed: {exc}\n")
+        print("Minified source copied to clipboard.")
 
 
 def compact_velo_patterns(source):

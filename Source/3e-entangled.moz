@@ -1,7 +1,10 @@
 // 3E, 2024-2026
 
-// Changelog 2020-11-18
+// Changelog 2026-11-18
 // fixed KNOB_SEED_EDIT on PAGE_SEED_EDIT had wrong value
+
+// Changelog 2026-12-11
+// new behaviour for input channels: -1: all in, fixed: process only configured channels, others thru
 
 
 @OnLoad
@@ -370,20 +373,17 @@
             outChan = channelParam
         endif
 
-        if MidiCommand=0x90
-            Call @HandleNoteOn
-        elseif MidiCommand=0x80
-            Call @HandleNoteOff
+        if channelParam=-1 OR outChan=MidiChannel
+            if MidiCommand=0x90
+                Call @HandleNoteOn
+            elseif MidiCommand=0x80
+                Call @HandleNoteOff
+            endif
+        else
+            SendMidiThru
         endif
-    
     else
         SendMidiThru
-    // else
-    //     if channelParam=-1
-    //         SendMidiThru
-    //     else
-    //         SendMidiThruOnCh channelParam
-    //     endif
     endif
 @End
 
