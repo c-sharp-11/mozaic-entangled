@@ -13,6 +13,86 @@ MAX_ARRAY_LINE = 480
 MAX_ARRAY_ITEMS = 64
 
 
+BEGIN = '// #const begin'
+END = '// #const end'
+DEFINITION = re.compile(r'\s*([A-Za-z_][A-Za-z_0-9]*)\s*=\s*(-?[0-9]+)\s*')
+TOKEN = re.compile(r'@[A-Za-z_][A-Za-z_0-9]*|\$[0-9a-fA-F]+|0[xX][0-9a-fA-F]+|[A-Za-z_][A-Za-z_0-9]*|[0-9]+')
+
+def split_line(line):
+    """Yield (kind, text); protect brace text and comments verbatim."""
+    i = start = 0
+    while i < len(line):
+        if line.startswith('//', i):
+            yield 'code', line[start:i]
+            yield 'comment', line[i:]
+            return
+        if line[i] == '{':
+            yield 'code', line[start:i]
+            j, depth = i+1, 1
+            while j < len(line) and depth:
+                depth += (line[j] == '{') - (line[j] == '}')
+                j += 1
+            if depth:
+                raise ValueError('Unclosed brace text')
+            yield 'text', line[i:j]
+            i = start = j
+        else:
+            i += 1
+    yield 'code', line[start:]
+
+def collect_constants(lines):
+    constants, removed = {}, set()
+    active = False
+    for n, line in enumerate(lines, 1):
+        directive = line.strip().lower()
+        if directive in (BEGIN, END):
+            if active == (directive == BEGIN):
+                raise ValueError(f'Line {n}: unexpected {directive}')
+            active = directive == BEGIN
+            removed.add(n)
+        elif active:
+            code = ''.join(t for k,t in split_line(line) if k != 'comment')
+            if not code.strip():
+                continue
+            m = DEFINITION.fullmatch(code)
+            if not m:
+                raise ValueError(f'Line {n}: expected integer constant definition')
+            name, value = m.groups()
+            key = name.lower()
+            if key in constants:
+                raise ValueError(f'Line {n}: duplicate constant {name}')
+            constants[key] = int(value)
+            removed.add(n)
+    if active:
+        raise ValueError('Unclosed constant block')
+    return constants, removed
+
+def substitute(line, constants, n):
+    parts = list(split_line(line))
+    code = ''.join(t if k == 'code' else ' ' for k,t in parts)
+    # Reject assignment targets, array targets, loop counters and common array writers.
+    target = re.match(r'\s*(?:for\s+)?([A-Za-z_]\w*)\s*(?:\[.*?\]\s*)?=(?!=)', code, re.I)
+    if target and target[1].lower() in constants:
+        raise ValueError(f'Line {n}: write to constant {target[1]}')
+    target = re.match(r'\s*(?:FillArray|CopyArray)\s+([A-Za-z_]\w*)', code, re.I)
+    if target and target[1].lower() in constants:
+        raise ValueError(f'Line {n}: array write to constant {target[1]}')
+    def replace(m):
+        key = m[0].lower()
+        if key not in constants:
+            return m[0]
+        v = constants[key]
+        # Preserve unary-minus grouping, except in simple literal positions.
+        if v < 0:
+            before = m.string[:m.start()].rstrip()
+            after = m.string[m.end():].lstrip()
+            if (before and before[-1] in '+-*/%') or (after and after[0] in '*/%'):
+                return f'({v})'
+        return str(v)
+    return ''.join(TOKEN.sub(replace,t) if k == 'code' else t for k,t in parts)
+
+
+
 def protect_braces_and_remove_comment(line):
     """
     Removes // comments outside {...}.
@@ -106,10 +186,18 @@ def minify_line(line):
 
 
 def minify_source(source):
-    output = ["//Preprocessed code, do not edit. Source code: https://github.com/c-sharp-11/mozaic-entangled"]
+    lines = source.splitlines()
+    constants, removed = collect_constants(lines)
+    output = [
+        "// Entangled, Polyphonic Performance Sequencer, 3E, 2023-2026",
+        "// Preprocessed code, do not edit. Source code: https://github.com/c-sharp-11/mozaic-entangled",
+    ]
 
-    for line_number, line in enumerate(source.splitlines(), start=1):
+    for line_number, line in enumerate(lines, start=1):
+        if line_number in removed:
+            continue
         try:
+            line = substitute(line, constants, line_number)
             line = minify_line(line)
         except ValueError as exc:
             raise ValueError(f"Error in source line {line_number}:\n{exc}") from exc
@@ -118,6 +206,7 @@ def minify_source(source):
         if line:
             output.append(line)
 
+    print(f"Constants removed: {len(constants)}")
     return "\n".join(output)
 
 
@@ -567,7 +656,7 @@ def compact_forms(source):
 
     size = 16
 
-    index_pattern = re.compile(r"^i=(\d+)\*FORM_ITEM_LENGTH$")
+    index_pattern = re.compile(rf"^i=(\d+)\*(?:FORM_ITEM_LENGTH|{size})$")
     array_patterns = {
         name: re.compile(rf"^{name}\[i\]=\[([^\]]*)\]$") for name in names
     }
@@ -583,6 +672,15 @@ def compact_forms(source):
         match = index_pattern.match(lines[pos])
 
         if not match:
+            pos += 1
+            continue
+
+        # Numeric index expressions are shared with other data blocks.
+        # Identify forms by their first array, not by the index alone.
+        if lines[pos].endswith(f"*{size}") and (
+            pos + 1 >= len(lines)
+            or not array_patterns[names[0]].match(lines[pos + 1])
+        ):
             pos += 1
             continue
 
@@ -800,6 +898,10 @@ def compact_rhythms(source):
         match = index_pattern.match(lines[pos])
 
         if not match:
+            pos += 1
+            continue
+
+        if pos + 1 >= len(lines) or not array_patterns[names[0]].match(lines[pos + 1]):
             pos += 1
             continue
 

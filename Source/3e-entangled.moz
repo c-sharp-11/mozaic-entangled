@@ -4,10 +4,11 @@
 // fixed KNOB_SEED_EDIT on PAGE_SEED_EDIT had wrong value
 
 // Changelog 2026-12-11
-// new behaviour for input channels: -1: all in, fixed: process only configured channels, others thru
+// new behaviour for input channels: -1: process all; 1-16: process only configured channel, others thru
 
 
 @OnLoad
+    // #const begin
     KNOB_SEED_1         = 0                                          // PAGE_PERFORMANCE knobs
     KNOB_MOTION_1       = 1
     KNOB_RHYTHM_1       = 2
@@ -32,9 +33,8 @@
     KNOB_SCALE_2        = 20
     KNOB_CHORD_2        = 21
 
-    KNOB_OUT_CHANNEL    = 0     
-    KNOB_SPLIT_MODE     = 2                                          // PAGE_OPTIONS knobs
-    KNOB_SPLIT_POINT    = 3      
+    KNOB_SPLIT_MODE     = 0                                          // PAGE_OPTIONS knobs
+    KNOB_SPLIT_POINT    = 1      
 
     KNOB_SEED_EDIT      = 21                                         // knobs on PAGE_SEED_EDIT
 
@@ -47,11 +47,13 @@
     PAD_STREAM_LINK_2   = 9
     PAD_RHYTHM_MODE_2   = 11
     PAD_FORM_MODE_2     = 12
+    PAD_CHAN_SETTINGS   = 7
     PAD_SEED_EDIT       = 15
 
     PAGE_PERFORMANCE    = 0                                          // Mozaic pages
     PAGE_OPTIONS        = 1
     PAGE_SEED_EDIT      = 2
+    PAGE_CHAN_SETTINGS  = 3
 
     NUM_SEEDS           = 63                                         // number of seeds
     NUM_RHYTHMS         = 63                                         // number of rhythms
@@ -65,7 +67,7 @@
     FORM_ITEM_LENGTH    = 16                                         // length of an entry in form definitions
     FILL_ITEM_LENGTH    = 8                                          // length of an entry in fillSet and fillOptions
     STACK_ITEM_LENGTH   = 8                                          // length of entry in note stack
-    STACK_LENGTH        = 64*STACK_ITEM_LENGTH                       // length of the note stack; 64 = max stack items
+    STACK_LENGTH        = 512                                        // length of the note stack; 64 = max stack items
 
     SPLIT_LOWEST        = 0                                          // register split modes
     SPLIT_NOTE          = 1
@@ -80,6 +82,12 @@
     REG_2               = 2                                          // register II
 
     SEED_END            = -13                                        // end marker for seeds
+
+    IDLE                = 0                                          // noteStack states: slot available
+    PENDING             = 1                                          // note-on pending
+    HELD                = 2                                          // note sounding, waiting for note-off by MIDI
+    TIMED               = 3                                          // note sounding, waiting to be ended by gate time
+    // #const end
 
     FORM_SECTIONS       = []                                         // form definitions
     FORM_PITCH          = []                                         // pitch layer
@@ -180,11 +188,6 @@
     NOFS_REGISTER       = 6
     NOFS_VELOCITY       = 7
 
-    IDLE                = 0                                          // noteStack states: slot available
-    PENDING             = 1                                          // note-on pending
-    HELD                = 2                                          // note sounding, waiting for note-off by MIDI
-    TIMED               = 3                                          // note sounding, waiting to be ended by gate time
-
     Call @DefineRhythm
     Call @DefineFill
     Call @DefineForm
@@ -193,10 +196,10 @@
         scriptEnabled = YES                                          // toggles processing of MIDI notes and timer on/off
         
         FillArray streamMode, STREAM_JOIN, 2                         // specifies how counters for new streams are set and if motions are enabled
-        splitMode     = SPLIT_NOTE                                   // the mode how registers are assigned to input notes
-        splitNote     = 56                                           // register II will be addressed when input>=splitNote
-        splitChan     = 0                                            // register II will be addressed when ch>splitChan
-        channelParam  = -1                                           // channel routing
+        splitMode = SPLIT_NOTE                                       // the mode how registers are assigned to input notes
+        splitNote = 56                                               // register II will be addressed when input>=splitNote
+        splitChan = 0                                                // register II will be addressed when ch>splitChan
+        FillArray chanParam, YES, 16                                 // channel routing, enable ch 0-15
 
         FillArray seedParam ,        5, 5                            // number of currently active seed preset
         FillArray motionParam,      30, 5                            // KNOB_MOTION value; current motion
@@ -223,6 +226,7 @@
         editSeed = 1                                                 // number of currently edited seed
     endif
 
+    inChan               = 0                                         // input MIDI channel
     inNote               = [0,0]                                     // inNote[0]: current original nput note; inNote[1]: chord notes
     inVelo               = []                                        // MIDI input velocity
     outPitch             = [0,0]                                     // outPitch[0]: pitch of generated notes; outPitch[1]: original input note, as part of the key to clean up notes from the stack
@@ -356,7 +360,7 @@
         Call @LoadForm
     endfor
 
-    Call @UpdatePage
+    Call @UpdateMozaicPage
     Call @SourceEndGuard
 
     SetTimerInterval 1          
@@ -367,13 +371,11 @@
 @OnMidiInput
     if (MidiCommand=0x90 OR MidiCommand=0x80) AND scriptEnabled=YES     // note-on, note-off
 
-        if channelParam=-1                                              // apply channelParam
-            outChan = MidiChannel
-        else
-            outChan = channelParam
-        endif
+        inChan = MidiChannel
+        inNote = MidiNote
+        inVelo = MidiVelocity
 
-        if channelParam=-1 OR outChan=MidiChannel
+        if chanParam[inChan]=YES
             if MidiCommand=0x90
                 Call @HandleNoteOn
             elseif MidiCommand=0x80
@@ -391,9 +393,7 @@
 // Creates and starts a stream and for the current input note. Assigns the note to a register.
 //
 @HandleNoteOn
-    inNote = MidiNote
-    inVelo = MidiVelocity
-
+    outChan = inChan
     Call @FindFreeStreamId
     Call @FindRegister
 
@@ -422,7 +422,7 @@
             pitch = streamStack[s+SOFS_ORIG_NOTE]
             r     = streamStack[s+SOFS_REGISTER]
 
-            if chan=MidiChannel AND pitch=MidiNote         // clear all streams assigned to MidiNote and MidiChannel
+            if chan=inChan AND pitch=inNote         // clear all streams assigned to MidiNote and MidiChannel
                 streamStack[s]     = -1
                 streamDue[s]       = -1
                 lowestStream[chan] = -1
@@ -446,7 +446,7 @@
 @OnNewBeat
     quantizeAnchor = curMillis                  // align to host pulse on every beat
     
-    if catchUpHostClock=YES                     // first call after host start: catch up with host pulse
+    if catchUpHostClock=YES                     // first call after host start: catch up with host clock
         for i=1 to MAX_STREAMS
             if streamStack[i]>-1
                 streamDue[i] = curMillis
@@ -461,9 +461,12 @@
 // Advances curMillis, processes the streams and the scheduler.
 //
 @OnTimer
-    Call @ProcessScheduler
     Call @AdvanceTime
-    Call @StreamLoop
+
+    if curMillis>1000                           // delay processing due to Mozaic problems on startup
+        Call @ProcessScheduler
+        Call @StreamLoop
+    endif
 @End
 
 
@@ -2461,7 +2464,7 @@
     slot = 0
     while slot<STACK_LENGTH
         
-        if noteStack[slot+NOFS_IN_NOTE]=MidiNote AND noteStack[slot+NOFS_CHAN]=MidiChannel
+        if noteStack[slot+NOFS_IN_NOTE]=inNote AND noteStack[slot+NOFS_CHAN]=inChan
 
             if noteStack[slot+NOFS_STATE]=PENDING
                 noteStack[slot+NOFS_STATE] = IDLE
@@ -2733,16 +2736,17 @@
                     r                     = REG_1                           // store register in upper range of streamStack
                 endif
             endif   
-            // Log {FindRegister}, { r=}, r, { numStreams=}, numStreams, { lo=}, lo, { lowestStream[c]=}, lowestStream[outChan], { inNote[0]=}, inNote[0], { chan=}, chan, { pitch=}, pitch, { match=}, match 
         
-        else
+        else                                                                // other split modes
             if splitMode=SPLIT_NOTE                                     
                 r = REG_2 - (inNote[0]<splitNote)
             elseif splitMode=SPLIT_CHAN
-                r = REG_2 - (outChan<=splitChan)
+                r = REG_2 - (outChan<splitChan)
             elseif splitMode=SPLIT_ALTERNATE
                 r = REG_2 - (numNotes%2=1)
             endif
+            // Log {FindRegister}, { r=}, r, { splitMode=}, splitMode, { splitChan=}, splitChan, { outChan=}, outChan
+
         endif
     endif
 @End
@@ -3055,7 +3059,7 @@
     else
         mozaicPage = PAGE_PERFORMANCE
     endif
-    Call @UpdatePage
+    Call @UpdateMozaicPage
 @End
 
 
@@ -3129,14 +3133,23 @@
 
 // Updates the UI for the current page.
 //
-@UpdatePage
+@UpdateMozaicPage
     if mozaicPage=PAGE_PERFORMANCE
         ShowLayout 1
     elseif mozaicPage=PAGE_OPTIONS
         ShowLayout 2
-        Call @UpdatePadLabels
+    elseif mozaicPage=PAGE_CHAN_SETTINGS
+        ShowLayout 2
     elseif mozaicPage=PAGE_SEED_EDIT
         ShowLayout 1
+    endif
+
+    if mozaicPage=PAGE_OPTIONS OR mozaicPage=PAGE_CHAN_SETTINGS
+        for i=0 to 15
+            LabelPad i, { }
+            ColorPad i, 0
+        endfor
+        Call @UpdatePadLabels
     endif
 
     knob = -1                  // no current knob
@@ -3158,7 +3171,11 @@
         endif
 
     elseif mozaicPage=PAGE_OPTIONS
+        LabelKnobs {Register Settings}
+        LabelPads {Options}
+    elseif mozaicPage=PAGE_CHAN_SETTINGS
         LabelKnobs { }
+        LabelPads {Channel Settings}
     elseif mozaicPage=PAGE_SEED_EDIT
         LabelKnobs {Edit Seed }, editSeed
     endif
@@ -3323,10 +3340,7 @@
 
     elseif mozaicPage=PAGE_OPTIONS
 
-        if knob=KNOB_OUT_CHANNEL
-            channelParam = Round (TranslateScale value, 0, 127, -1, 15)
-        
-        elseif knob=KNOB_SPLIT_MODE
+        if knob=KNOB_SPLIT_MODE
             splitMode = Round (TranslateScale value, 0, 127, SPLIT_LOWEST, SPLIT_ALTERNATE)
             Call @UpdateKnobValues
 
@@ -3395,8 +3409,8 @@
 
     elseif mozaicPage=PAGE_OPTIONS
 
-        SetKnobValue KNOB_OUT_CHANNEL, TranslateScale channelParam, -1, 15, 0, 127
-        SetKnobValue 1, 0
+        SetKnobValue 2, 0
+        SetKnobValue 3, 0
         
         if knob<>KNOB_SPLIT_MODE
             SetKnobValue KNOB_SPLIT_MODE, TranslateScale splitMode, SPLIT_LOWEST, SPLIT_ALTERNATE, 0, 127
@@ -3409,6 +3423,11 @@
             SetKnobValue KNOB_SPLIT_POINT, 0
         endif
     
+    elseif mozaicPage=PAGE_CHAN_SETTINGS
+        for i=0 to 3
+            SetKnobValue i, 0
+        endfor
+
     elseif mozaicPage=PAGE_SEED_EDIT
         for i=0 to CYCLE_LENGTH-1
             index = (editSeed * CYCLE_LENGTH) + i
@@ -3629,25 +3648,20 @@
 
     elseif mozaicPage=PAGE_OPTIONS
 
-        if channelParam=-1
-            LabelKnob KNOB_OUT_CHANNEL, {OutCh:Thru}
-        else
-            LabelKnob KNOB_OUT_CHANNEL, {OutCh:}, channelParam+1
-        endif
+        LabelKnob 2, { }
+        LabelKnob 3, { }
 
-        LabelKnob 1, { }
-
-        if splitMode=SPLIT_LOWEST
-            LabelKnob KNOB_SPLIT_MODE, {Reg:Low}
+        if splitMode=SPLIT_LOWEST                      // split mode
+            LabelKnob KNOB_SPLIT_MODE, {Low Note}
         elseif splitMode=SPLIT_NOTE
-            LabelKnob KNOB_SPLIT_MODE, {Reg:Note}
+            LabelKnob KNOB_SPLIT_MODE, {Split Note}
         elseif splitMode=SPLIT_CHAN
-            LabelKnob KNOB_SPLIT_MODE, {Reg:Chan}
+            LabelKnob KNOB_SPLIT_MODE, {Split Chan}
         elseif splitMode=SPLIT_ALTERNATE
-            LabelKnob KNOB_SPLIT_MODE, {Reg:Alt}
+            LabelKnob KNOB_SPLIT_MODE, {Alternate}
         endif
 
-        if splitMode=SPLIT_LOWEST
+        if splitMode=SPLIT_LOWEST                       // split point
             LabelKnob KNOB_SPLIT_POINT, {-}
         elseif splitMode=SPLIT_ALTERNATE
             LabelKnob KNOB_SPLIT_POINT, {-}
@@ -3656,6 +3670,11 @@
         elseif splitMode=SPLIT_CHAN
             LabelKnob KNOB_SPLIT_POINT, {Ch:}, (splitChan+1)
         endif
+
+    elseif mozaicPage=PAGE_CHAN_SETTINGS
+        for i=0 to 3
+            LabelKnob i, { }
+        endfor
 
     elseif mozaicPage=PAGE_SEED_EDIT
         LabelKnob KNOB_SEED_EDIT, {Seed }, editSeed
@@ -3702,43 +3721,65 @@
 
 
 @OnPadDown
-    if LastPad=PAD_ENGAGE
-        Call @ToggleScriptEnabled
-    elseif LastPad=PAD_SEED_EDIT
-        mozaicPage = PAGE_SEED_EDIT
-        Call @UpdatePage
-    endif
-    
-    match = NO
-    for r=REG_1 to REG_2
-        offset = 8 * (r=REG_2)
-
-        if LastPad=PAD_DISENTANGLE
-            Call @ResetAllStreams
-
-        elseif LastPad=(PAD_STREAM_LINK_1+offset)
-            streamMode[r] = (streamMode[r] + 1) % 3
-            match         = YES
-            s             = -1
-            Call @InitStreams
-
-        elseif LastPad=(PAD_RHYTHM_MODE_1+offset)
-            fillMode[r] = NOT fillMode[r]            // sectionMode=0: KNOB_FORM → formParam; sectionMode=1: KNOB_FORM → sectionParam
-            match       = YES
-
-        elseif LastPad=(PAD_FORM_MODE_1+offset)
-            if formParam[r]>0                       // do not switch to section mode, when no form is active
-                sectionMode[r] = NOT sectionMode[r]
-                match          = YES
-            endif
+    if mozaicPage=PAGE_OPTIONS OR mozaicPage=PAGE_PERFORMANCE
+        if LastPad=PAD_ENGAGE
+            Call @ToggleScriptEnabled
+        elseif LastPad=PAD_CHAN_SETTINGS
+            mozaicPage = PAGE_CHAN_SETTINGS
+            Call @UpdateMozaicPage
+            Exit
+        elseif LastPad=PAD_SEED_EDIT
+            mozaicPage = PAGE_SEED_EDIT
+            Call @UpdateMozaicPage
+            Exit
         endif
-    endfor
+        
+        match = NO
+        for r=REG_1 to REG_2
+            offset = 8 * (r=REG_2)
 
-    if match=YES
-        Call @UpdateKnobValues
+            if LastPad=PAD_DISENTANGLE
+                Call @ResetAllStreams
+
+            elseif LastPad=(PAD_STREAM_LINK_1+offset)
+                streamMode[r] = (streamMode[r] + 1) % 3
+                match         = YES
+                s             = -1
+                Call @InitStreams
+
+            elseif LastPad=(PAD_RHYTHM_MODE_1+offset)
+                fillMode[r] = NOT fillMode[r]            // sectionMode=0: KNOB_FORM → formParam; sectionMode=1: KNOB_FORM → sectionParam
+                match       = YES
+
+            elseif LastPad=(PAD_FORM_MODE_1+offset)
+                if formParam[r]>0                       // do not switch to section mode, when no form is active
+                    sectionMode[r] = NOT sectionMode[r]
+                    match          = YES
+                endif
+            endif
+        endfor
+
+        if match=YES
+            Call @UpdateKnobValues
+        endif
+        Call @UpdatePadLabels
+        Call @UpdateKnobLabels                          // update mode indicators on some knobs
+    
+    elseif mozaicPage=PAGE_CHAN_SETTINGS
+        chan = LastPad
+        chanParam[chan] = NOT chanParam[chan]
+        Call @UpdatePadLabels
+
+        if chanParam[chan]=NO                           // clear streams and scheduled notes on a disabled channel
+            for j=1 to MAX_STREAMS                        
+                inChan = streamStack[j+SOFS_CHAN]
+                if inChan>-1 AND inChan=chan
+                    inNote = streamStack[j+SOFS_ORIG_NOTE]
+                    Call @HandleNoteOff
+                endif
+            endfor
+        endif
     endif
-    Call @UpdatePadLabels
-    Call @UpdateKnobLabels                          // update mode indicators on some knobs
 @End
 
 
@@ -3821,6 +3862,9 @@
             ColorPad PAD_ENGAGE, 3
         endif
 
+        LabelPad PAD_CHAN_SETTINGS,         {Channel             Settings                    }
+        ColorPad PAD_CHAN_SETTINGS, 2
+
         LabelPad PAD_SEED_EDIT,             {Edit                Seed                        }, editSeed
         ColorPad PAD_SEED_EDIT, 2
 
@@ -3829,6 +3873,17 @@
                 ColorPad i, 0
             endfor
         endif
+
+    elseif mozaicPage=PAGE_CHAN_SETTINGS
+        for i=0 to 15
+            if chanParam[i]=YES
+                LabelPad i,                     {Channel }, (i+1), {           PROCESS}
+                ColorPad i, 3
+            else
+                LabelPad i,                     {Channel }, (i+1), {           THROUGH}
+                ColorPad i, 2
+            endif
+        endfor
     endif
 @End
 
