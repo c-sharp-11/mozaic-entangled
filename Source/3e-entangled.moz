@@ -6,6 +6,12 @@
 // Changelog 2026-12-11
 // new behaviour for input channels: -1: process all; 1-16: process only configured channel, others thru
 
+// Changelog 2026-12-15
+// - Added AUParameter to open Channel Settings
+// - Each MIDI channel can now be individually configured for processing/thru on a dedicated page.
+// - Fixed: Some AUParameters were not handled.
+
+
 
 @OnLoad
     // #const begin
@@ -3164,8 +3170,7 @@
 @UpdateTitle
     if mozaicPage=PAGE_PERFORMANCE
         if scriptEnabled=YES
-            // LabelKnobs {ƷƸ ƸՈԵΛռⳒⳐƸժ 〓}
-            LabelKnobs {ƷƸ ƸntΛngled}
+            LabelKnobs {ƷƸ ƸntΛngled}       // ƷƸ ƸՈԵΛռⳒⳐƸժ
         else
             LabelKnobs {ƷƸ ƸntΛngled ⊖}
         endif
@@ -3188,7 +3193,15 @@
     if LastAUParameter=0 AND value>0
         Call @ToggleOptionsPage
     
-    elseif (LastAUParameter=1 OR LastAUParameter=2)
+    elseif LastAUParameter=1 AND value>0
+        if mozaicPage<>PAGE_CHAN_SETTINGS
+            mozaicPage = PAGE_CHAN_SETTINGS
+        else
+            mozaicPage = PAGE_PERFORMANCE
+        endif
+        Call @UpdateMozaicPage
+
+    elseif (LastAUParameter=2 OR LastAUParameter=3)
         r = LastAUParameter
         if value>0
             pulseParam[r] = 0
